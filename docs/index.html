@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Launch Backtest · Solana survivorship bias</title>
+  <link rel="stylesheet" href="style.css">
+  <script defer src="app.js"></script>
+</head>
+<body>
+  <div id="sample" hidden role="alert">
+    <svg aria-hidden="true" width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2"><path d="M10 2 19 18H1Z M10 7v5m0 1.5v2"/></svg>
+    Sample data, not results
+  </div>
+  <header><nav class="wrap">
+    <strong><svg width="32" height="30" aria-hidden="true" viewBox="0 0 32 30"><path fill="currentColor" d="M0 27V16h6v11zm9 0V10h6v17zm9 0V3h6v24z"/><path fill="var(--all)" d="M27 27V12h5v15z"/></svg>Launch Backtest</strong>
+    <a class="jump" href="#explorer">Rule explorer</a><a href="#method">Method</a>
+    <a href="https://github.com/fogvale/launch-backtest">GitHub ↗</a>
+  </nav></header>
+  <p class="wrap" id="status" role="status">Loading report…</p>
+  <main class="wrap" hidden>
+    <div class="meta" id="context"></div>
+    <h1>Survivorship bias in Solana launches</h1>
+    <p id="finding"></p>
+    <section class="panel overview" aria-label="Rule comparison">
+      <div class="shares">
+        <h2>Profitable rules</h2>
+        <p id="paired"></p>
+        <div id="rates"></div>
+      </div>
+      <figure>
+        <div class="row"><h2>Mean return per rule</h2>
+          <div class="legend"><span class="all key">All pools</span><span class="survivors key">Survivors</span></div>
+        </div>
+        <div id="plot"></div>
+        <figcaption id="caption"></figcaption>
+      </figure>
+      <div class="costs"></div>
+    </section>
+    <section id="explorer">
+      <div class="row"><h2>Rule explorer</h2><span class="meta" id="index"></span></div>
+      <div class="panel">
+        <div class="split">
+          <form>
+            <div class="row"><h3>Rule settings</h3><button type="reset">Reset</button></div>
+            <div id="controls"></div>
+          </form>
+          <div id="outcome" aria-live="polite" aria-atomic="true"></div>
+        </div>
+        <div class="costs"></div>
+      </div>
+    </section>
+    <section id="method">
+      <h2>Method &amp; limits</h2>
+      <div class="notes">
+        <div><h3>Pool selection</h3>
+          <p>CoinGecko’s onchain API via keyless GeckoTerminal provides Solana launches from <code>new_pools</code>, liquidity checks from <code>pools/multi</code> and the first six hours of minute candles from <code>pools/{pool}/ohlcv/minute</code>.</p>
+          <p>We sample one in two pool addresses by deterministic SHA-256 hash once pools are at least six hours old. We require a six-hour check and retain failed pools. <span id="threshold"></span></p>
+          <p id="venues"></p>
+        </div>
+        <div><h3>Minute candle fills</h3>
+          <p>We filter on liquidity when first seen and price change from the first open to entry. We buy at the entry candle’s open or use the last available close if the candle is missing. Pools below the liquidity cutoff at entry are skipped.</p>
+          <p>Stops take priority over targets in the same candle. A stop fills at the stop price or a lower open. If the low is below half the stop price, it fills at the low. Targets fill at the target or a higher open. At timeout we use the last close, recording “No trades” if the holding period had no candles.</p>
+        </div>
+        <div><h3>Execution costs</h3>
+          <p>We interpolate liquidity between observations. On each side, constant-product impact takes a fraction equal to trade value divided by (half the pool liquidity + trade value). Below the exit cutoff, we cap gross proceeds at half the remaining liquidity before impact and fees.</p>
+          <p>Win rate counts positive net returns. P10 and P90 show the lower and upper tenth boundaries. Total P&amp;L sums net gains and losses across trades without compounding.</p>
+        </div>
+        <div><h3>Limits of the comparison</h3>
+          <p>Filtering by survival uses information unavailable at entry. The headline counts rules with a positive reported mean after costs. Means are rounded to one decimal place. Each rule counts equally, even when it fires only once. We calculate the percentage-point gap before rounding the two shares.</p>
+          <p>These rules share pools in a single short window of days. Minute candles cannot recover the order of every trade. The simulation includes no MEV or slippage beyond modeled impact.</p>
+          <p id="time"></p>
+        </div>
+      </div>
+    </section>
+    <footer>Not financial advice.</footer>
+  </main>
+</body>
+</html>
