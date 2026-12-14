@@ -2,4 +2,3 @@ candles.db
 *.db-journal
 *.log
 __pycache__/
-docs/results.json
