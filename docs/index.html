@@ -22,6 +22,7 @@
     <div class="meta" id="context"></div>
     <h1>Survivorship bias in Solana launches</h1>
     <p id="finding"></p>
+    <p class="meta" id="funnel"></p>
     <section class="panel overview" aria-label="Rule comparison">
       <div class="shares">
         <h2>Profitable rules</h2>
@@ -59,15 +60,15 @@
           <p id="venues"></p>
         </div>
         <div><h3>Minute candle fills</h3>
-          <p>We filter on liquidity when first seen and price change from the first open to entry. We buy at the entry candle’s open or use the last available close if the candle is missing. Pools below the liquidity cutoff at entry are skipped.</p>
-          <p>Stops take priority over targets in the same candle. A stop fills at the stop price or a lower open. If the low is below half the stop price, it fills at the low. Targets fill at the target or a higher open. At timeout we use the last close, recording “No trades” if the holding period had no candles.</p>
+          <p>A rule decides at its entry minute using only what was known then: the latest liquidity observation and candles that had already closed. A pool not yet seen by then is skipped. The buy fills at the open of the first candle that starts after the decision, and only if one starts within five minutes.</p>
+          <p>Stops take priority over targets in the same candle and fill at that candle’s low, the worst case. Targets fill at the target or a higher open. At the time limit we use the last close. If the pool had no trade in the last ten minutes and its next liquidity check is under the cutoff, the exit is a dead-pool exit.</p>
         </div>
         <div><h3>Execution costs</h3>
-          <p>We interpolate liquidity between observations. On each side, constant-product impact takes a fraction equal to trade value divided by (half the pool liquidity + trade value). Below the exit cutoff, we cap gross proceeds at half the remaining liquidity before impact and fees.</p>
-          <p>Win rate counts positive net returns. P10 and P90 show the lower and upper tenth boundaries. Total P&amp;L sums net gains and losses across trades without compounding.</p>
+          <p>Impact uses the latest liquidity observation before each trade. On each side, constant-product impact takes a fraction equal to trade value divided by (half the pool liquidity + trade value). The same 1% fee and impact model is used for every launchpad, an approximation. In a dead-pool exit, gross proceeds are capped at half the remaining liquidity.</p>
+          <p>Win rate counts positive net returns. The 95% range of the mean is a normal approximation. Max drawdown is the worst fall of cumulative P&amp;L with one fixed-size trade per entry, in entry order. Total P&amp;L sums net results without compounding.</p>
         </div>
         <div><h3>Limits of the comparison</h3>
-          <p>Filtering by survival uses information unavailable at entry. The headline counts rules with a positive reported mean after costs. Means are rounded to one decimal place. Each rule counts equally, even when it fires only once. We calculate the percentage-point gap before rounding the two shares.</p>
+          <p>Filtering by survival uses information unavailable at entry: that is the bias this page measures. The headline counts rules with a positive mean after costs, judged before rounding. Each rule counts equally, even when it fires only once. With 288 rules tested, the best few will look good by chance: do not pick a rule from this table and expect its number.</p>
           <p>These rules share pools in a single short window of days. Minute candles cannot recover the order of every trade. The simulation includes no MEV or slippage beyond modeled impact.</p>
           <p id="time"></p>
         </div>

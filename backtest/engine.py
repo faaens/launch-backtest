@@ -1,17 +1,29 @@
 """Backtest entry rules on new Solana pools, dead pools included, with fees and price impact.
 
+Timing, so that no decision uses anything not known when it is made:
+- the decision time is `entry_minute` minutes after the pool was created, and never before the pool was first seen;
+- the momentum filter uses only candles that had closed by then;
+- the buy fills at the open of the first candle that starts at or after the decision, if one starts within
+  ENTRY_WINDOW minutes; a pool with no trade in that window is not bought;
+- the liquidity gate and entry price impact use the latest liquidity observation made before the decision.
+
 Every number a rule reports is net of:
 - a swap fee on entry and on exit (default 1% each, pump.fun's bonding curve charges about that);
-- price impact from a constant-product pool: selling `size` into `liquidity` dollars of reserves gets
-  roughly size * (1 - size / (liquidity / 2 + size)); the same on entry;
-- stops that gap: a stop fills at the stop price, or at the candle's low when the low is under half the stop;
-- a dead pool: if the pool's liquidity at exit is below $500 or it has no trades left, the position
-  exits at whatever the last price and reserves allow, which is usually close to zero.
+- price impact from a constant-product pool: trading `size` against `liquidity` dollars of reserves loses
+  size / (liquidity / 2 + size) of it;
+- stops at their worst case: a stop fills at the low of the minute it triggers in, and when a target and a stop
+  are both inside one minute the stop is assumed to come first;
+- a dead pool: if a pool has no trade in the last DEAD_QUIET minutes before a timed exit and its next liquidity
+  check is under $500, the position is worth at most half of that remaining liquidity, usually close to zero.
 """
 from __future__ import annotations
 
+import math
 import statistics as st
 from dataclasses import dataclass, field
+
+ENTRY_WINDOW = 5   # minutes after the decision in which a trade must happen for the buy to fill
+DEAD_QUIET = 10    # minutes without a trade before a timed exit that make the pool suspect
 
 
 @dataclass(frozen=True)
@@ -41,8 +53,10 @@ class Pool:
     dex: str
     created: int                       # unix seconds
     liquidity0: float                  # liquidity when first seen
-    candles: list[tuple[int, float, float, float, float]]  # (t, o, h, l, c), ascending
-    liquidity_at: dict[int, float] = field(default_factory=dict)  # minutes after creation -> liquidity
+    candles: list[tuple[int, float, float, float, float]]  # (t = minute start, o, h, l, c), ascending
+    liquidity_at: dict[int, float] = field(default_factory=dict)  # check horizon in minutes -> liquidity (for grouping)
+    seen: int | None = None            # unix seconds the pool was first seen; liquidity0 is from then
+    checks: list[tuple[int, float]] = field(default_factory=list)  # (unix seconds of the check, liquidity), ascending
 
 
 @dataclass(frozen=True)
@@ -61,7 +75,7 @@ def impact(size: float, liquidity: float) -> float:
 
 
 def liquidity_at(pool: Pool, minute: float) -> float:
-    """Liquidity interpolated between observations; flat before the first and after the last."""
+    """Liquidity interpolated between horizons; flat before the first and after the last. Descriptive only."""
     pts = sorted({0: pool.liquidity0, **pool.liquidity_at}.items())
     if minute <= pts[0][0]:
         return pts[0][1]
@@ -71,82 +85,124 @@ def liquidity_at(pool: Pool, minute: float) -> float:
     return pts[-1][1]
 
 
+def observations(pool: Pool) -> list[tuple[int, float]]:
+    seen = pool.seen if pool.seen is not None else pool.created
+    obs = [(seen, pool.liquidity0)] + list(pool.checks)
+    if not pool.checks:  # tests and old data: nominal horizons
+        obs += [(pool.created + m * 60, v) for m, v in sorted(pool.liquidity_at.items())]
+    return sorted(obs)
+
+
+def known_liquidity(pool: Pool, t: float) -> float | None:
+    """The latest liquidity observation made at or before `t`, or None if the pool had not been seen yet."""
+    last = None
+    for when, liq in observations(pool):
+        if when <= t:
+            last = liq
+    return last
+
+
+def next_liquidity(pool: Pool, t: float) -> float | None:
+    """The first liquidity observation after `t`: used only to judge whether a pool that stopped trading was dead."""
+    for when, liq in observations(pool):
+        if when > t:
+            return liq
+    return None
+
+
 @dataclass
 class Trade:
     pool: str
     ret: float        # net return on the dollars put in, -1.0 .. +inf
     exit_reason: str
     held: int
+    entered: int = 0  # unix seconds of the fill, for the chronological equity curve
 
 
 def simulate(pool: Pool, rule: Rule, costs: Costs = Costs()) -> Trade | None:
     if rule.dex and pool.dex != rule.dex:
         return None
-    if pool.liquidity0 < rule.min_liquidity or not pool.candles:
+    if not pool.candles:
         return None
-    entry_t = pool.created + rule.entry_minute * 60
-    first_open = pool.candles[0][1]
-    # the entry candle: the first candle at or after the entry minute; no trades at all means nothing to buy
-    after = [c for c in pool.candles if c[0] >= entry_t - 59]
-    if not after or after[0][0] > entry_t + 60:
-        # nothing traded in the entry minute; we buy at the last price before it, if any
-        before = [c for c in pool.candles if c[0] < entry_t]
-        if not before:
-            return None
-        price_in = before[-1][4]
-    else:
-        price_in = after[0][1]
-    move = 100 * (price_in / first_open - 1) if first_open else 0.0
-    if rule.min_move is not None and move < rule.min_move:
-        return None
-    if rule.max_move is not None and move > rule.max_move:
+    decide = pool.created + rule.entry_minute * 60
+    liq_known = known_liquidity(pool, decide)
+    if liq_known is None:
+        return None  # not seen yet: nobody could have bought it by this rule
+    if liq_known < max(rule.min_liquidity, costs.dead_liquidity):
         return None
 
-    liq_in = liquidity_at(pool, rule.entry_minute)
-    if liq_in < costs.dead_liquidity:
-        return None  # nobody would buy into an empty pool; the rule simply does not fire
-    tokens = costs.size * (1 - costs.fee) * (1 - impact(costs.size, liq_in)) / price_in
+    if rule.min_move is not None or rule.max_move is not None:
+        closed = [c for c in pool.candles if c[0] + 60 <= decide]
+        if not closed or not pool.candles[0][1]:
+            return None
+        move = 100 * (closed[-1][4] / pool.candles[0][1] - 1)
+        if rule.min_move is not None and move < rule.min_move:
+            return None
+        if rule.max_move is not None and move > rule.max_move:
+            return None
+
+    entry = next((c for c in pool.candles if c[0] >= decide), None)
+    if entry is None or entry[0] > decide + ENTRY_WINDOW * 60:
+        return None  # no trade soon after the decision: the buy would not have filled
+    fill_t, price_in = entry[0], entry[1]
+    tokens = costs.size * (1 - costs.fee) * (1 - impact(costs.size, liq_known)) / price_in
     fill_in = costs.size / tokens  # effective entry price after fee and impact
 
     tp, sl = fill_in * (1 + rule.take_profit / 100), fill_in * (1 - rule.stop_loss / 100)
-    end_t = entry_t + rule.hold_minutes * 60
+    end_t = fill_t + rule.hold_minutes * 60
+    window = [c for c in pool.candles if fill_t <= c[0] < end_t]
     exit_price, reason, exit_t = None, "time", end_t
-    for t, o, h, l, c in pool.candles:
-        if t < entry_t or t > end_t:
-            continue
-        if l <= sl:  # assume the stop is hit first when both are inside one candle: the cautious choice
-            # a stop fills at the stop price, or at the candle's low when the price gapped far through it (a rug)
-            exit_price, reason, exit_t = (min(o, sl) if l >= 0.5 * sl else l), "stop", t
+    for t, o, h, l, c in window:
+        if l <= sl:  # stop first when both are inside one minute, and at the minute's low: the worst case
+            exit_price, reason, exit_t = l, "stop", t + 60
             break
         if h >= tp:
-            exit_price, reason, exit_t = max(o, tp), "target", t
+            exit_price, reason, exit_t = max(o, tp), "target", t + 60
             break
     if exit_price is None:
-        last = [c for c in pool.candles if c[0] <= end_t]
-        exit_price = last[-1][4] if last else price_in
-        if not [c for c in pool.candles if entry_t <= c[0] <= end_t]:
-            reason = "no trades"
-    minute_out = (exit_t - pool.created) / 60
-    liq_out = liquidity_at(pool, minute_out)
+        exit_price = window[-1][4]
+        quiet = window[-1][0] + 60 <= end_t - DEAD_QUIET * 60
+        nxt = next_liquidity(pool, end_t)
+        if quiet and nxt is not None and nxt < costs.dead_liquidity:
+            reason = "dead pool"
+            value = min(tokens * exit_price, nxt / 2)  # no more than what is left on the other side
+            proceeds = value * (1 - costs.fee) * (1 - impact(value, nxt))
+            return Trade(pool.address, proceeds / costs.size - 1, reason, int((end_t - fill_t) / 60), fill_t)
+        if quiet:
+            reason = "no recent trades"
     value = tokens * exit_price
-    if liq_out < costs.dead_liquidity:
-        reason = "dead pool"
-        value = min(value, liq_out / 2)  # you cannot take out more than what is left on the other side
+    liq_out = known_liquidity(pool, exit_t) or liq_known
     proceeds = value * (1 - costs.fee) * (1 - impact(value, liq_out))
-    return Trade(pool.address, proceeds / costs.size - 1, reason, int((exit_t - entry_t) / 60))
+    return Trade(pool.address, proceeds / costs.size - 1, reason, int((exit_t - fill_t) / 60), fill_t)
 
 
-def summarize(trades: list[Trade]) -> dict:
+def summarize(trades: list[Trade], size: float = 100.0) -> dict:
     if not trades:
         return {"n": 0}
     r = [t.ret for t in trades]
+    srt = sorted(r)
+    n = len(r)
+    mean = st.mean(r)
+    sd = st.stdev(r) if n > 1 else 0.0
+    half = 1.96 * sd / math.sqrt(n) if n > 1 else None
+    # equity of $size per trade in the order trades were entered; drawdown is the worst peak-to-trough fall
+    eq = peak = dd = 0.0
+    for t in sorted(trades, key=lambda t: t.entered):
+        eq += t.ret * size
+        peak = max(peak, eq)
+        dd = max(dd, peak - eq)
     return {
-        "n": len(r),
-        "win_rate": round(100 * sum(1 for x in r if x > 0) / len(r), 1),
-        "mean_pct": round(100 * st.mean(r), 1),
+        "n": n,
+        "win_rate": round(100 * sum(1 for x in r if x > 0) / n, 1),
+        "mean_pct": round(100 * mean, 2),
+        "mean_ci_pct": [round(100 * (mean - half), 2), round(100 * (mean + half), 2)] if half is not None else None,
+        "profitable": mean > 0,
         "median_pct": round(100 * st.median(r), 1),
-        "p10_pct": round(100 * sorted(r)[len(r) // 10], 1),
-        "p90_pct": round(100 * sorted(r)[min(len(r) - 1, (9 * len(r)) // 10)], 1),
-        "total_on_100": round(sum(r) * 100, 2),
-        "exits": {k: sum(1 for t in trades if t.exit_reason == k) for k in ("target", "stop", "time", "dead pool", "no trades")},
+        "worst_pct": round(100 * srt[0], 1),
+        "p10_pct": round(100 * srt[n // 10], 1),
+        "p90_pct": round(100 * srt[min(n - 1, (9 * n) // 10)], 1),
+        "lost_half_pct": round(100 * sum(1 for x in r if x <= -0.5) / n, 1),
+        "total_on_100": round(sum(r) * size, 2),
+        "max_drawdown": round(dd, 2),
+        "exits": {k: sum(1 for t in trades if t.exit_reason == k) for k in ("target", "stop", "time", "no recent trades", "dead pool")},
     }

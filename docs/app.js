@@ -11,11 +11,16 @@ const date = iso => new Date(iso).toLocaleString("en-GB", {
 const groups = ["all", "survivors"];
 const names = ["All pools", "Survivors"];
 
-function overview({rules, pools, survivors, window: period, no_candles}) {
+function overview({rules, pools, survivors, window: period, no_candles, no_candles_dead, funnel}) {
   const dates = period ? [...new Set(period.map(date))].join(" – ") + " UTC" : "No launch window";
   get("context").textContent = dates + "   /   " + count(pools) + " pools   /   " +
-    count(survivors) + " survivors at 6h" +
-    (no_candles ? "   /   " + count(no_candles) + " with no candles from CoinGecko (no entry possible)" : "");
+    count(survivors) + " survivors at 6h";
+  if (funnel) {
+    get("funnel").textContent = `Of ${count(funnel.recorded)} new pools recorded in the window, ${count(funnel.sampled)} fell in the one-in-two sample, ` +
+      `${count(funnel.fetched)} have been fetched, ${count(funnel.with_6h_check)} have their six-hour check and ` +
+      `${count(funnel.with_candles)} have candles.` +
+      (no_candles ? ` CoinGecko served no candles for ${count(no_candles)} (${count(no_candles_dead || 0)} of them dead by six hours); no rule can trade them, so their losses are not in the numbers.` : "");
+  }
   const paired = rules.filter(r => r.all.n && r.survivors.n);
   const n = paired.length;
   get("paired").textContent = count(n) + " rules with trades in both groups";
@@ -24,7 +29,7 @@ function overview({rules, pools, survivors, window: period, no_candles}) {
     return;
   }
   const rates = groups.map((group, i) => {
-    const wins = paired.filter(r => r[group].mean_pct > 0).length;
+    const wins = paired.filter(r => r[group].profitable ?? r[group].mean_pct > 0).length;
     const rate = wins * 100 / n;
     get("rates").insertAdjacentHTML("beforeend", `
       <div class="${group}">
@@ -107,20 +112,27 @@ function results(rule, size) {
     return colored(pnl, signed(pnl) + "$" + Math.abs(pnl).toLocaleString("en-US",
       {minimumFractionDigits: 2, maximumFractionDigits: 2}));
   };
-  const exits = {target:"Target", stop:"Stop", time:"Time limit", "dead pool":"Dead pool", "no trades":"No trades"};
+  const exits = {target:"Target", stop:"Stop", time:"Time limit", "no recent trades":"Quiet at time limit", "dead pool":"Dead pool"};
+  const ci = s => s.mean_ci_pct ? percent(s.mean_ci_pct[0]) + " to " + percent(s.mean_ci_pct[1]) : "—";
+  const warn = summaries.some(s => s.n && s.n < 30)
+    ? `<p class="meta">Fewer than 30 trades in a group: treat its numbers as anecdotes.</p>` : "";
   get("outcome").innerHTML = `<table>
     <thead><tr><th scope="col">Net results</th><th scope="col" class="all key">All pools</th><th scope="col" class="survivors key">Survivors</th></tr></thead>
     <tbody>
     ${row("Trades", s => count(s.n))}
     ${row("Win rate", s => s.win_rate.toFixed(1) + "%")}
     ${row("Mean return", s => colored(s.mean_pct), "mean")}
+    ${row("95% range of the mean", ci)}
     ${row("Median", s => percent(s.median_pct))}
+    ${row("Worst trade", s => colored(s.worst_pct))}
+    ${row("Lost half or more", s => (s.lost_half_pct ?? 0).toFixed(1) + "%")}
     ${row("P10", s => percent(s.p10_pct))}
     ${row("P90", s => percent(s.p90_pct))}
     ${row("Total P&amp;L", money, "total")}
+    ${row("Max drawdown", s => "−$" + (s.max_drawdown * size / 100).toLocaleString("en-US", {minimumFractionDigits: 2, maximumFractionDigits: 2}))}
     <tr><th colspan="3" class="exit">Exit reasons</th></tr>
-    ${Object.entries(exits).map(([k, title]) => row(title, s => count(s.exits[k]))).join("")}
-    </tbody></table>`;
+    ${Object.entries(exits).map(([k, title]) => row(title, s => count(s.exits[k] ?? 0))).join("")}
+    </tbody></table>${warn}`;
 }
 
 function explorer({grid, moves, rules, costs}) {
