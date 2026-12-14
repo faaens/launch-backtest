@@ -14,7 +14,8 @@ Every number a rule reports is net of:
 - stops at their worst case: a stop fills at the low of the minute it triggers in, and when a target and a stop
   are both inside one minute the stop is assumed to come first;
 - exits that need a buyer: a timed exit sells at the open of the first trade in the EXIT_WINDOW minutes after the
-  time limit; with no trade there the position is counted as a total loss ("no buyer");
+  time limit; with no trade there, a bonding-curve position is sold back into the curve at its last price, and any
+  other pool's position is counted as a total loss ("no buyer"), since its liquidity could have been pulled;
 - a dead pool: if the latest liquidity observation before the exit is under $500, the position is worth at most
   half of that liquidity. No liquidity observed after the exit is ever used.
 """
@@ -25,6 +26,9 @@ import statistics as st
 from dataclasses import dataclass, field
 
 ENTRY_WINDOW = 5   # minutes after the decision in which a trade must happen for the buy to fill
+# Bonding-curve launchpads: the curve itself buys back at its current price and its reserves cannot be withdrawn,
+# so a curve with no trades can still be sold into at its last price.
+CURVE_DEXES = {"pump-fun", "meteora-dbc", "raydium-launchlab", "bags-fm", "moonshot", "moonit"}
 EXIT_WINDOW = 30   # minutes after the time limit in which a trade must happen for a timed exit to fill
 
 
@@ -157,9 +161,12 @@ def simulate(pool: Pool, rule: Rule, costs: Costs = Costs()) -> Trade | None:
     if exit_price is None:
         # a timed exit sells at the open of the first trade at or after the time limit; no trade, no buyer
         out = next((c for c in pool.candles if end_t <= c[0] < end_t + EXIT_WINDOW * 60), None)
-        if out is None:
+        if out is not None:
+            exit_price, exit_t = out[1], out[0]
+        elif pool.dex in CURVE_DEXES:
+            exit_price, reason = window[-1][4], "sold to the curve"  # nobody else trading: sell back into the curve
+        else:
             return Trade(pool.address, -1.0, "no buyer", int((end_t - fill_t) / 60), fill_t, end_t)
-        exit_price, exit_t = out[1], out[0]
     value = tokens * exit_price
     liq_out = known_liquidity(pool, exit_t)
     if liq_out is None:
@@ -199,5 +206,5 @@ def summarize(trades: list[Trade], size: float = 100.0) -> dict:
         "lost_half_pct": round(100 * sum(1 for x in r if x <= -0.5) / n, 1),
         "total_on_100": round(sum(r) * size, 2),
         "max_drawdown": round(dd, 2),
-        "exits": {k: sum(1 for t in trades if t.exit_reason == k) for k in ("target", "stop", "time", "dead pool", "no buyer")},
+        "exits": {k: sum(1 for t in trades if t.exit_reason == k) for k in ("target", "stop", "time", "sold to the curve", "dead pool", "no buyer")},
     }

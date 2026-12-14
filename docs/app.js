@@ -9,6 +9,7 @@ const date = iso => new Date(iso).toLocaleString("en-GB", {
   day: "numeric", month: "short", year: "numeric", timeZone: "UTC"
 });
 const groups = ["all", "survivors"];
+const MIN_ALL = 30, MIN_SURV = 10;
 const names = ["All pools", "Survivors"];
 
 function overview({rules, pools, survivors, window: period, no_candles, no_candles_dead, funnel}) {
@@ -19,13 +20,14 @@ function overview({rules, pools, survivors, window: period, no_candles, no_candl
     get("funnel").textContent = `Of ${count(funnel.recorded)} new pools recorded in the window, ${count(funnel.sampled)} fell in the one-in-two sample, ` +
       `${count(funnel.fetched)} have been fetched, ${count(funnel.with_6h_check)} have their six-hour check and ` +
       `${count(funnel.with_candles)} have candles.` +
-      (no_candles ? ` CoinGecko served no candles for ${count(no_candles)} (${count(no_candles_dead || 0)} of them dead by six hours); no rule can trade them, so their losses are not in the numbers.` : "");
+      (no_candles ? ` CoinGecko served no candles for ${count(no_candles)} (${count(no_candles_dead || 0)} of them not trading at six hours); no rule can trade them, so their losses are not in the numbers.` : "");
   }
-  const paired = rules.filter(r => r.all.n && r.survivors.n);
+  // a rule that fired a handful of times says nothing; count only rules with enough trades in both groups
+  const paired = rules.filter(r => r.all.n >= MIN_ALL && r.survivors.n >= MIN_SURV);
   const n = paired.length;
-  get("paired").textContent = count(n) + " rules with trades in both groups";
+  get("paired").textContent = count(n) + ` rules with at least ${MIN_ALL} trades on all pools and ${MIN_SURV} on survivors`;
   if (!n) {
-    get("finding").textContent = "No rules have trades in both groups. A paired comparison is unavailable.";
+    get("finding").textContent = "Too few trades so far for a fair comparison: no rule has enough trades in both groups yet.";
     return;
   }
   const rates = groups.map((group, i) => {
@@ -116,7 +118,7 @@ function results(rule, size) {
     return colored(pnl, signed(pnl) + "$" + Math.abs(pnl).toLocaleString("en-US",
       {minimumFractionDigits: 2, maximumFractionDigits: 2}));
   };
-  const exits = {target:"Target", stop:"Stop", time:"Time limit", "dead pool":"Dead pool", "no buyer":"No buyer (total loss)"};
+  const exits = {target:"Target", stop:"Stop", time:"Time limit", "sold to the curve":"Sold back to the curve", "dead pool":"Dead pool", "no buyer":"No buyer (total loss)"};
   const ci = s => s.mean_ci_pct ? percent(s.mean_ci_pct[0]) + " to " + percent(s.mean_ci_pct[1]) : "—";
   const warn = summaries.some(s => s.n && s.n < 30)
     ? `<p class="meta">Fewer than 30 trades in a group: treat its numbers as anecdotes.</p>` : "";
@@ -188,7 +190,7 @@ async function loadReport() {
   document.querySelectorAll(".costs").forEach(el => {
     el.textContent = `${dollars(size)} per trade   ·   ${Number((fee*100).toPrecision(8))}% fee per side   ·   Constant-product impact   ·   Below ${dollars(cutoff)} liquidity, dead-pool exits cap gross proceeds at half the liquidity.`;
   });
-  get("threshold").textContent = `Survivors have at least ${dollars(cutoff)} in liquidity at six hours.`;
+  get("threshold").textContent = "Survivors still had trades in the half hour before they turned six hours old.";
   get("venues").textContent = data.dex.map(([dex,n]) => dex + " (" + count(n) + ")").join(" · ");
   get("time").textContent = "Generated " + new Date(data.generated_at).toUTCString();
   overview(data);

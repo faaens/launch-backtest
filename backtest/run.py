@@ -27,7 +27,10 @@ def load(universe: str, candles: str) -> tuple[list[Pool], dict]:
     c = sqlite3.connect(f"file:{candles}?mode=ro", uri=True)
     horizons: dict[str, dict[int, float]] = {}
     stamped: dict[str, list[tuple[int, float]]] = {}
-    for addr, h, at, liq in u.execute("select address, horizon, checked_at, liquidity from checks"):
+    trading6: set[str] = set()
+    for addr, h, at, liq, tx in u.execute("select address, horizon, checked_at, liquidity, tx_m30 from checks"):
+        if h == "6h" and tx:
+            trading6.add(addr)
         horizons.setdefault(addr, {})[{"1h": 60, "6h": 360, "24h": 1440}[h]] = liq or 0.0
         stamped.setdefault(addr, []).append((ts(at), liq or 0.0))
     seen = {a: ts(f) for a, f in u.execute("select address, first_seen from pools") if f}
@@ -51,7 +54,7 @@ def load(universe: str, candles: str) -> tuple[list[Pool], dict]:
         "with_6h_check": len(pools),
         "with_candles": sum(1 for p in pools if p.candles),
     }
-    return pools, funnel
+    return pools, funnel, trading6
 
 
 GRID = {
@@ -67,8 +70,10 @@ MOVES = [(None, None, "any move"), (20, None, "already up 20%+"), (None, 0, "fla
 def main() -> None:
     universe, candles = sys.argv[1], sys.argv[2]
     out = sys.argv[3] if len(sys.argv) > 3 else "docs/results.json"
-    pools, funnel = load(universe, candles)
-    survivors = [p for p in pools if p.liquidity_at.get(360, 0) >= Costs().dead_liquidity]
+    pools, funnel, trading6 = load(universe, candles)
+    # a survivor still had trades in the half hour before it turned six hours old (liquidity alone is not enough:
+    # a bonding curve keeps reporting liquidity long after everyone has stopped trading it)
+    survivors = [p for p in pools if p.address in trading6]
     rows = []
     keys = list(GRID)
     for values in itertools.product(*GRID.values()):
@@ -85,7 +90,7 @@ def main() -> None:
         "survivors": len(survivors),
         # pools CoinGecko served no candles for (often deleted pools): no rule can enter them, so they are reported, not hidden
         "no_candles": sum(1 for p in pools if not p.candles),
-        "no_candles_dead": sum(1 for p in pools if not p.candles and p.liquidity_at.get(360, 0) < Costs().dead_liquidity),
+        "no_candles_dead": sum(1 for p in pools if not p.candles and p.address not in trading6),
         "dex": Counter(p.dex for p in pools).most_common(),
         "window": [datetime.fromtimestamp(x, timezone.utc).isoformat(timespec="minutes") for x in (created[0], created[-1])] if created else None,
         "costs": Costs().__dict__,

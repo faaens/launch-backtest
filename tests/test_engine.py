@@ -73,8 +73,13 @@ class Engine(unittest.TestCase):
         self.assertEqual(t.exit_reason, "stop")
         self.assertLess(t.ret, -0.63)
 
-    def test_no_buyer_after_the_time_limit_is_a_total_loss(self):
-        t = simulate(pool([1.0] * 30), Rule(entry_minute=5, hold_minutes=120))
+    def test_no_buyer_after_the_time_limit(self):
+        t = simulate(pool([1.0] * 30), Rule(entry_minute=5, hold_minutes=120))  # pump-fun: the curve buys it back
+        self.assertEqual(t.exit_reason, "sold to the curve")
+        self.assertGreater(t.ret, -0.05)
+        amm = pool([1.0] * 30)
+        amm.dex = "pumpswap"
+        t = simulate(amm, Rule(entry_minute=5, hold_minutes=120))
         self.assertEqual(t.exit_reason, "no buyer")
         self.assertEqual(t.ret, -1.0)
 
