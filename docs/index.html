@@ -60,12 +60,12 @@
           <p id="venues"></p>
         </div>
         <div><h3>Minute candle fills</h3>
-          <p>A rule decides at its entry minute using only what was known then: the latest liquidity observation and candles that had already closed. A pool not yet seen by then is skipped. The buy fills at the open of the first candle that starts after the decision, and only if one starts within five minutes.</p>
-          <p>Stops take priority over targets in the same candle and fill at that candle’s low, the worst case. Targets fill at the target or a higher open. At the time limit we use the last close. If the pool had no trade in the last ten minutes and its next liquidity check is under the cutoff, the exit is a dead-pool exit.</p>
+          <p>A rule decides at its entry minute using only what was known then: the latest liquidity observation and candles that had already closed. A pool not yet seen by then is skipped. The buy fills at the open of the first candle that starts after the decision, and only if one starts within five minutes. Every rule skips pools under the tradable floor at entry.</p>
+          <p>Stops take priority over targets in the same candle and fill at that candle’s low, the worst case. Targets fill at the target or a higher open. At the time limit we sell at the open of the next trade; if nobody trades within 30 minutes, the position counts as a total loss. If the latest liquidity seen before the exit is under the cutoff, it is a dead-pool exit. No liquidity observed after a trade affects it.</p>
         </div>
         <div><h3>Execution costs</h3>
           <p>Impact uses the latest liquidity observation before each trade. On each side, constant-product impact takes a fraction equal to trade value divided by (half the pool liquidity + trade value). The same 1% fee and impact model is used for every launchpad, an approximation. In a dead-pool exit, gross proceeds are capped at half the remaining liquidity.</p>
-          <p>Win rate counts positive net returns. The 95% range of the mean is a normal approximation. Max drawdown is the worst fall of cumulative P&amp;L with one fixed-size trade per entry, in entry order. Total P&amp;L sums net results without compounding.</p>
+          <p>Win rate counts positive net returns. The 95% range of the mean is a normal approximation. Max realised drawdown is the worst fall of cumulative P&amp;L with one fixed-size trade per entry, booked when each trade closes. Total P&amp;L sums net results without compounding.</p>
         </div>
         <div><h3>Limits of the comparison</h3>
           <p>Filtering by survival uses information unavailable at entry: that is the bias this page measures. The headline counts rules with a positive mean after costs, judged before rounding. Each rule counts equally, even when it fires only once. With 288 rules tested, the best few will look good by chance: do not pick a rule from this table and expect its number.</p>

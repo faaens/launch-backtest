@@ -103,7 +103,11 @@ function results(rule, size) {
   const summaries = groups.map(k => rule[k]);
   function row(title, read, style = "") {
     return `<tr class="${style}"><th scope="row">${title}</th>` +
-      summaries.map(s => `<td>${s.n || title === "Trades" ? read(s) : "—"}</td>`).join("") + "</tr>";
+      summaries.map(s => {
+        if (!s.n && title !== "Trades") return "<td>—</td>";
+        const v = read(s);
+        return `<td>${/NaN|undefined/.test(v) ? "—" : v}</td>`;
+      }).join("") + "</tr>";
   }
   const colored = (v, value = percent(v)) =>
     `<span class="${v < 0 ? "loss" : v > 0 ? "gain" : ""}">${value}</span>`;
@@ -112,7 +116,7 @@ function results(rule, size) {
     return colored(pnl, signed(pnl) + "$" + Math.abs(pnl).toLocaleString("en-US",
       {minimumFractionDigits: 2, maximumFractionDigits: 2}));
   };
-  const exits = {target:"Target", stop:"Stop", time:"Time limit", "no recent trades":"Quiet at time limit", "dead pool":"Dead pool"};
+  const exits = {target:"Target", stop:"Stop", time:"Time limit", "dead pool":"Dead pool", "no buyer":"No buyer (total loss)"};
   const ci = s => s.mean_ci_pct ? percent(s.mean_ci_pct[0]) + " to " + percent(s.mean_ci_pct[1]) : "—";
   const warn = summaries.some(s => s.n && s.n < 30)
     ? `<p class="meta">Fewer than 30 trades in a group: treat its numbers as anecdotes.</p>` : "";
@@ -125,11 +129,11 @@ function results(rule, size) {
     ${row("95% range of the mean", ci)}
     ${row("Median", s => percent(s.median_pct))}
     ${row("Worst trade", s => colored(s.worst_pct))}
-    ${row("Lost half or more", s => (s.lost_half_pct ?? 0).toFixed(1) + "%")}
+    ${row("Lost half or more", s => s.lost_half_pct == null ? "—" : s.lost_half_pct.toFixed(1) + "%")}
     ${row("P10", s => percent(s.p10_pct))}
     ${row("P90", s => percent(s.p90_pct))}
     ${row("Total P&amp;L", money, "total")}
-    ${row("Max drawdown", s => "−$" + (s.max_drawdown * size / 100).toLocaleString("en-US", {minimumFractionDigits: 2, maximumFractionDigits: 2}))}
+    ${row("Max realised drawdown", s => s.max_drawdown == null ? "—" : "−$" + (s.max_drawdown * size / 100).toLocaleString("en-US", {minimumFractionDigits: 2, maximumFractionDigits: 2}))}
     <tr><th colspan="3" class="exit">Exit reasons</th></tr>
     ${Object.entries(exits).map(([k, title]) => row(title, s => count(s.exits[k] ?? 0))).join("")}
     </tbody></table>${warn}`;
@@ -138,7 +142,7 @@ function results(rule, size) {
 function explorer({grid, moves, rules, costs}) {
   const fields = [
     ["entry_minute", "Entry after launch", v => v + " min"],
-    ["min_liquidity", "Minimum liquidity", v => v ? dollars(v) : "No filter"],
+    ["min_liquidity", "Minimum liquidity", v => v ? dollars(v) : dollars(costs.dead_liquidity) + " (tradable floor)"],
     ["move", "Price move before entry", v => v[0].toUpperCase() + v.slice(1)],
     ["take_profit", "Take profit", v => "+" + v + "%"],
     ["stop_loss", "Stop loss", v => "−" + v + "%"],

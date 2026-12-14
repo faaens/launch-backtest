@@ -33,7 +33,7 @@ class Engine(unittest.TestCase):
         self.assertLess(t.ret, -0.99)
 
     def test_dead_pool_at_exit(self):
-        t = simulate(pool([1.0] * 30, liq={60: 0, 360: 0}), Rule(entry_minute=5, hold_minutes=120))
+        t = simulate(pool([1.0] * 200, liq={60: 0, 360: 0}), Rule(entry_minute=5, hold_minutes=120))
         self.assertEqual(t.exit_reason, "dead pool")
         self.assertLess(t.ret, -0.99)
 
@@ -73,9 +73,25 @@ class Engine(unittest.TestCase):
         self.assertEqual(t.exit_reason, "stop")
         self.assertLess(t.ret, -0.63)
 
-    def test_quiet_but_alive_pool(self):
+    def test_no_buyer_after_the_time_limit_is_a_total_loss(self):
         t = simulate(pool([1.0] * 30), Rule(entry_minute=5, hold_minutes=120))
-        self.assertEqual(t.exit_reason, "no recent trades")
+        self.assertEqual(t.exit_reason, "no buyer")
+        self.assertEqual(t.ret, -1.0)
+
+    def test_observed_zero_liquidity_is_not_replaced(self):
+        t = simulate(pool([1.0] * 200, liq={60: 0, 360: 0}), Rule(entry_minute=5, hold_minutes=60))
+        self.assertEqual(t.exit_reason, "dead pool")
+        self.assertLess(t.ret, -0.99)
+
+    def test_six_hour_check_does_not_change_an_earlier_exit(self):
+        a = simulate(pool([1.0] * 200, liq={60: 20_000, 360: 0}), Rule(entry_minute=5, hold_minutes=60))
+        b = simulate(pool([1.0] * 200, liq={60: 20_000, 360: 20_000}), Rule(entry_minute=5, hold_minutes=60))
+        self.assertEqual(a.ret, b.ret)
+
+    def test_drawdown_books_losses_when_they_close(self):
+        from backtest.engine import Trade
+        s = summarize([Trade("a", -1.0, "stop", 10, 0, 100), Trade("b", 1.0, "target", 300, 10, 400), Trade("c", -1.0, "stop", 10, 20, 200)])
+        self.assertEqual(s["max_drawdown"], 200)
 
     def test_impact_and_liquidity(self):
         self.assertAlmostEqual(impact(100, 200), 0.5)

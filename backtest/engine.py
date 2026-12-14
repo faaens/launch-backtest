@@ -13,8 +13,10 @@ Every number a rule reports is net of:
   size / (liquidity / 2 + size) of it;
 - stops at their worst case: a stop fills at the low of the minute it triggers in, and when a target and a stop
   are both inside one minute the stop is assumed to come first;
-- a dead pool: if a pool has no trade in the last DEAD_QUIET minutes before a timed exit and its next liquidity
-  check is under $500, the position is worth at most half of that remaining liquidity, usually close to zero.
+- exits that need a buyer: a timed exit sells at the open of the first trade in the EXIT_WINDOW minutes after the
+  time limit; with no trade there the position is counted as a total loss ("no buyer");
+- a dead pool: if the latest liquidity observation before the exit is under $500, the position is worth at most
+  half of that liquidity. No liquidity observed after the exit is ever used.
 """
 from __future__ import annotations
 
@@ -23,7 +25,7 @@ import statistics as st
 from dataclasses import dataclass, field
 
 ENTRY_WINDOW = 5   # minutes after the decision in which a trade must happen for the buy to fill
-DEAD_QUIET = 10    # minutes without a trade before a timed exit that make the pool suspect
+EXIT_WINDOW = 30   # minutes after the time limit in which a trade must happen for a timed exit to fill
 
 
 @dataclass(frozen=True)
@@ -102,21 +104,14 @@ def known_liquidity(pool: Pool, t: float) -> float | None:
     return last
 
 
-def next_liquidity(pool: Pool, t: float) -> float | None:
-    """The first liquidity observation after `t`: used only to judge whether a pool that stopped trading was dead."""
-    for when, liq in observations(pool):
-        if when > t:
-            return liq
-    return None
-
-
 @dataclass
 class Trade:
     pool: str
     ret: float        # net return on the dollars put in, -1.0 .. +inf
     exit_reason: str
     held: int
-    entered: int = 0  # unix seconds of the fill, for the chronological equity curve
+    entered: int = 0  # unix seconds of the fill
+    exited: int = 0   # unix seconds of the exit, for the realised equity curve
 
 
 def simulate(pool: Pool, rule: Rule, costs: Costs = Costs()) -> Trade | None:
@@ -160,20 +155,20 @@ def simulate(pool: Pool, rule: Rule, costs: Costs = Costs()) -> Trade | None:
             exit_price, reason, exit_t = max(o, tp), "target", t + 60
             break
     if exit_price is None:
-        exit_price = window[-1][4]
-        quiet = window[-1][0] + 60 <= end_t - DEAD_QUIET * 60
-        nxt = next_liquidity(pool, end_t)
-        if quiet and nxt is not None and nxt < costs.dead_liquidity:
-            reason = "dead pool"
-            value = min(tokens * exit_price, nxt / 2)  # no more than what is left on the other side
-            proceeds = value * (1 - costs.fee) * (1 - impact(value, nxt))
-            return Trade(pool.address, proceeds / costs.size - 1, reason, int((end_t - fill_t) / 60), fill_t)
-        if quiet:
-            reason = "no recent trades"
+        # a timed exit sells at the open of the first trade at or after the time limit; no trade, no buyer
+        out = next((c for c in pool.candles if end_t <= c[0] < end_t + EXIT_WINDOW * 60), None)
+        if out is None:
+            return Trade(pool.address, -1.0, "no buyer", int((end_t - fill_t) / 60), fill_t, end_t)
+        exit_price, exit_t = out[1], out[0]
     value = tokens * exit_price
-    liq_out = known_liquidity(pool, exit_t) or liq_known
+    liq_out = known_liquidity(pool, exit_t)
+    if liq_out is None:
+        liq_out = liq_known
+    if liq_out < costs.dead_liquidity:
+        reason = "dead pool"
+        value = min(value, liq_out / 2)  # no more than what was last seen on the other side
     proceeds = value * (1 - costs.fee) * (1 - impact(value, liq_out))
-    return Trade(pool.address, proceeds / costs.size - 1, reason, int((exit_t - fill_t) / 60), fill_t)
+    return Trade(pool.address, proceeds / costs.size - 1, reason, int((exit_t - fill_t) / 60), fill_t, exit_t)
 
 
 def summarize(trades: list[Trade], size: float = 100.0) -> dict:
@@ -185,9 +180,9 @@ def summarize(trades: list[Trade], size: float = 100.0) -> dict:
     mean = st.mean(r)
     sd = st.stdev(r) if n > 1 else 0.0
     half = 1.96 * sd / math.sqrt(n) if n > 1 else None
-    # equity of $size per trade in the order trades were entered; drawdown is the worst peak-to-trough fall
+    # realised equity of $size per trade, booked when each trade closes; drawdown is the worst peak-to-trough fall
     eq = peak = dd = 0.0
-    for t in sorted(trades, key=lambda t: t.entered):
+    for t in sorted(trades, key=lambda t: t.exited):
         eq += t.ret * size
         peak = max(peak, eq)
         dd = max(dd, peak - eq)
@@ -204,5 +199,5 @@ def summarize(trades: list[Trade], size: float = 100.0) -> dict:
         "lost_half_pct": round(100 * sum(1 for x in r if x <= -0.5) / n, 1),
         "total_on_100": round(sum(r) * size, 2),
         "max_drawdown": round(dd, 2),
-        "exits": {k: sum(1 for t in trades if t.exit_reason == k) for k in ("target", "stop", "time", "no recent trades", "dead pool")},
+        "exits": {k: sum(1 for t in trades if t.exit_reason == k) for k in ("target", "stop", "time", "dead pool", "no buyer")},
     }
