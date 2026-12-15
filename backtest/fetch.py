@@ -37,8 +37,8 @@ def get(path: str, tries: int = 5) -> dict | None:
                 time.sleep(20 * (attempt + 1))
                 continue
             raise
-        except (urllib.error.URLError, TimeoutError):
-            time.sleep(5)
+        except OSError:  # URLError, timeouts, connection resets
+            time.sleep(5 * (attempt + 1))
     raise RuntimeError("API kept refusing " + path)
 
 
@@ -69,7 +69,12 @@ def main() -> None:
             continue
         for addr, dex, created, liq0, p0 in todo:
             end = ts(created) + int(hours * 3600) + 60
-            d = get(f"/pools/{addr}/ohlcv/minute?aggregate=1&limit={int(hours * 60) + 5}&before_timestamp={end}&currency=usd")
+            try:
+                d = get(f"/pools/{addr}/ohlcv/minute?aggregate=1&limit={int(hours * 60) + 5}&before_timestamp={end}&currency=usd")
+            except (RuntimeError, OSError) as e:
+                print(datetime.now(timezone.utc).isoformat(timespec="seconds"), "skip for now", addr, e, flush=True)
+                time.sleep(60)
+                continue  # not marked fetched, so the next pass retries it
             rows = (((d or {}).get("data") or {}).get("attributes") or {}).get("ohlcv_list") or []
             db.executemany("insert or ignore into candles values(?,?,?,?,?,?,?)", [(addr, *r[:6]) for r in rows])
             db.execute("insert or replace into fetched values(?,?,?,?,?,?,?)",
