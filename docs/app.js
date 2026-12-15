@@ -13,7 +13,13 @@ const MIN_ALL = 30, MIN_SURV = 10;
 const names = ["All pools", "Survivors"];
 
 function overview({rules, pools, survivors, window: period, no_candles, no_candles_dead, funnel}) {
-  const dates = period ? [...new Set(period.map(date))].join(" – ") + " UTC" : "No launch window";
+  // show the launch window down to the minute: it is hours, not days, while candles are still being fetched
+  const clock = iso => new Date(iso).toISOString().slice(11, 16);
+  const dates = period
+    ? (date(period[0]) === date(period[1])
+      ? `${date(period[0])}, ${clock(period[0])}–${clock(period[1])} UTC launches`
+      : `${date(period[0])} ${clock(period[0])} – ${date(period[1])} ${clock(period[1])} UTC launches`)
+    : "No launch window";
   get("context").textContent = dates + "   /   " + count(pools) + " pools   /   " +
     count(survivors) + " survivors at 6h";
   if (funnel) {
@@ -49,7 +55,9 @@ function overview({rules, pools, survivors, window: period, no_candles, no_candl
 }
 
 // Equal-width bins include every reported mean, even for unpaired rules.
-function histogram(rules) {
+function histogram(all) {
+  // same rules as the headline: a rule that fired a handful of times would stretch the tails
+  const rules = all.filter(r => r.all.n >= MIN_ALL && r.survivors.n >= MIN_SURV);
   const series = groups.map(g => rules.filter(r => r[g].n).map(r => r[g].mean_pct));
   const values = series.flat();
   const plot = get("plot");
@@ -68,7 +76,7 @@ function histogram(rules) {
   const tick = Math.ceil(Math.max(...bins.flat()) / 4);
   const label = i => Number(((i + first) * step).toPrecision(6)) + "%";
   const caption = get("caption");
-  const note = `Rules per ${Number(step.toPrecision(6))} pp interval · Omitted for zero trades (${rules.length - series[0].length} all pools, ${rules.length - series[1].length} survivors)`;
+  const note = `Rules per ${Number(step.toPrecision(6))} pp interval · The ${count(rules.length)} rules with at least ${MIN_ALL} trades on all pools and ${MIN_SURV} on survivors`;
   caption.textContent = note;
   function draw() {
     const w = plot.clientWidth;

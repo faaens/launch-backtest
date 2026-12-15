@@ -30,7 +30,7 @@ Every pool in the backtest is a Solana launch pool, mostly pump.fun bonding curv
 
 ## Limits
 
-- **One recording window.** The results cover the pools created in the window shown at the top of the page, not every market.
+- **One short recording window.** The results cover the pools created in the window shown at the top of the page, a few hours of launches so far, not every market or market cycle.
 - **Liquidity is observed three times.** Liquidity is known when a pool is first seen and at 1 and 6 hours. A rug between checks shows up in the price candles, which the stop loss sees, but price impact uses the last observation before the trade, which can be higher than the pool at that moment.
 - **No candles, no trade.** CoinGecko serves no candles for some pools, often deleted ones. No rule can enter them, so their losses are missing from the numbers; the page shows how many there are and how many were no longer trading at six hours.
 - **Fills are modelled.** Real fills also depend on priority fees, MEV and slippage settings, which are not modelled.
